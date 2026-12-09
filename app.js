@@ -15,6 +15,7 @@ const CATS = [
 const CURS = ['KWD','INR','JPY','USD'];
 const CASH = ['JPY','USD']; // currencies with a tracked cash wallet
 const SYM = {KWD:'KD ', INR:'₹', JPY:'¥', USD:'$'};
+const APP_VERSION = 'v5';
 const PAYK = {cash:'Cash', suica:'Suica', card:'Card', upi:'UPI'};
 
 // ---------- small helpers ----------
@@ -759,7 +760,8 @@ function settingsHTML(setup) {
     <p class="note">Backups include receipt photos. Save one to Files now and then, in case Safari clears its storage.</p></section>
   <section class="card"><h3>Reset</h3><button class="btn danger block" id="s-reset">Erase all trip data</button></section>`}
   ${setup ? '<button class="btn primary block" id="s-start-btn" style="min-height:54px;font-size:17px">Start tracking</button>' : ''}
-  <p class="small mute" style="text-align:center;margin:18px 0 0">TripPurse · data stored only on this device</p></div>`;
+  ${setup ? '' : '<button class="btn block" id="s-update" style="margin-top:4px">Check for app updates</button>'}
+  <p class="small mute" style="text-align:center;margin:14px 0 0">TripPurse ${APP_VERSION} · data stored only on this device</p></div>`;
 }
 function setPath(path, val) { const p = path.split('.'); let o = S; while (p.length > 1) o = o[p.shift()]; o[p[0]] = val; }
 function bindSettings() {
@@ -813,6 +815,12 @@ function bindSettings() {
       S = defaults(); buildDays(); try { await store.clear('photos'); } catch (e) {} save(); view = 'settings'; render();
     });
   }
+  const up = m.querySelector('#s-update');
+  if (up) up.addEventListener('click', async () => {
+    toast('Checking for updates…');
+    try { const r = navigator.serviceWorker && await navigator.serviceWorker.getRegistration(); if (r) await r.update(); } catch (e) { toast('Could not check — are you online?'); return; }
+    setTimeout(() => toast(`You have the latest version (${APP_VERSION})`), 4000);
+  });
   const sb = m.querySelector('#s-start-btn');
   if (sb) sb.addEventListener('click', () => {
     document.activeElement && document.activeElement.blur();

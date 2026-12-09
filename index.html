@@ -43,7 +43,26 @@
 <div class="toast" id="toast" role="status" hidden><span id="tmsg"></span><button id="tundo">Undo</button></div>
 <script src="app.js"></script>
 <script>
-if('serviceWorker' in navigator){addEventListener('load',()=>navigator.serviceWorker.register('sw.js').catch(()=>{}))}
+if('serviceWorker' in navigator){
+  // Reload once when a new version takes over, so the home-screen app never stays on an old copy.
+  let reloading=false;
+  // The very first install also fires controllerchange; that one needs no reload.
+  let firstInstall=!navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener('controllerchange',()=>{
+    if(firstInstall){firstInstall=false;return}
+    if(reloading)return;
+    const go=()=>{if(reloading)return;reloading=true;location.reload()};
+    const sheet=document.getElementById('sheet');
+    if(sheet&&!sheet.hidden){const t=setInterval(()=>{if(sheet.hidden){clearInterval(t);go()}},500)}else go();
+  });
+  addEventListener('load',()=>{
+    navigator.serviceWorker.register('sw.js',{updateViaCache:'none'}).then(reg=>{
+      reg.update().catch(()=>{});
+      // The home-screen app is often resumed, not restarted: check again whenever it comes to the front.
+      document.addEventListener('visibilitychange',()=>{if(!document.hidden)reg.update().catch(()=>{})});
+    }).catch(()=>{});
+  });
+}
 </script>
 </body>
 </html>
