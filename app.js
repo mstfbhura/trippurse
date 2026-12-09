@@ -706,8 +706,8 @@ function settingsHTML(setup) {
     <label class="lbl" for="s-budget">Total budget (KWD)</label><input class="f" id="s-budget" data-path="budget" inputmode="decimal" value="${esc(S.budget)}">
   </section>
   <section class="card"><h3>Exchange rates</h3><p class="note" style="margin-top:0">From your bank or forex card. Used offline for every conversion.</p>
-    <div class="inline"><label for="s-inr">1 KWD =</label><div class="amtrow" style="grid-template-columns:1fr auto"><input class="f" id="s-inr" data-path="rates.INR" inputmode="decimal" value="${esc(S.rates.INR)}" placeholder="e.g. 275"><b>INR</b></div></div>
-    <div class="inline"><label for="s-jpy">1 KWD =</label><div class="amtrow" style="grid-template-columns:1fr auto"><input class="f" id="s-jpy" data-path="rates.JPY" inputmode="decimal" value="${esc(S.rates.JPY)}" placeholder="e.g. 490"><b>JPY</b></div></div>
+    <div class="inline"><label for="s-inr">1 KWD =</label><div class="raterow"><input class="f" id="s-inr" data-path="rates.INR" inputmode="decimal" value="${esc(S.rates.INR)}" placeholder="e.g. 275"><b>INR</b></div></div>
+    <div class="inline"><label for="s-jpy">1 KWD =</label><div class="raterow"><input class="f" id="s-jpy" data-path="rates.JPY" inputmode="decimal" value="${esc(S.rates.JPY)}" placeholder="e.g. 490"><b>JPY</b></div></div>
   </section>
   <section class="card"><h3>Starting balances</h3><p class="note" style="margin-top:0">Cash you're carrying and what's already on Suica. Not counted as spending.</p>
     <div class="two"><div><label class="lbl" for="s-cj">Cash JPY</label><input class="f" id="s-cj" data-path="open.cash.JPY" inputmode="decimal" value="${esc(S.open.cash.JPY)}"></div><div><label class="lbl" for="s-ci">Cash INR</label><input class="f" id="s-ci" data-path="open.cash.INR" inputmode="decimal" value="${esc(S.open.cash.INR)}"></div></div>
