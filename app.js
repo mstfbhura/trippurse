@@ -390,7 +390,7 @@ function openEntry(x, dayId) {
   const catsManual = CATS.filter(c => !c.auto || (edit && c.k === x.cat));
   openSheet(`<div class="sheet-h"><button data-close>Cancel</button><b>${edit ? 'Edit expense' : 'Add expense'}</b><button id="e-save" style="color:var(--accent)">Save</button></div>
     ${!edit && S.presets.length ? `<div class="presets" style="margin-bottom:8px">${S.presets.map(p => `<button data-preset="${esc(p.id)}"><b>${esc(p.label)}</b><small>${fmt(p.amt, p.cur)}</small></button>`).join('')}</div>` : ''}
-    <div class="amtrow"><input class="f" id="e-amt" inputmode="decimal" enterkeyhint="done" placeholder="0" value="${esc(st.amt)}" aria-label="Amount" autocomplete="off"><div class="seg" id="e-cur">${CURS.map(c => `<button data-c="${c}" aria-pressed="${c === st.cur}">${c}</button>`).join('')}</div></div>
+    <div class="amtrow cam3"><input class="f" id="e-amt" inputmode="decimal" enterkeyhint="done" placeholder="0" value="${esc(st.amt)}" aria-label="Amount" autocomplete="off"><label class="cambtn" id="e-cambtn" aria-label="Add receipt photo"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h3l2-3h6l2 3h3a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z"/><circle cx="12" cy="13.5" r="3.5"/></svg><img id="e-camthumb" alt="" hidden><input type="file" accept="image/*" id="e-cam"></label><div class="seg" id="e-cur">${CURS.map(c => `<button data-c="${c}" aria-pressed="${c === st.cur}">${c}</button>`).join('')}</div></div>
     <div class="conv" id="e-conv"></div>
     <span class="lbl">Category</span><div class="chips" id="e-cat">${catsManual.map(c => `<button data-c="${c.k}" aria-pressed="${c.k === st.cat}"><i style="background:${c.c}"></i>${c.n}</button>`).join('')}</div>
     <span class="lbl">Paid with</span><div class="chips" id="e-pay"></div>
@@ -436,13 +436,20 @@ function openEntry(x, dayId) {
     sh.querySelector('#e-fixed').addEventListener('change', e => { st.fixed = e.target.checked; st.fixedTouched = true; });
     sh.querySelector('#e-day').addEventListener('change', e => { st.day = e.target.value; const d = dayById(st.day); if (!st.fixedTouched) { st.fixed = st.day === 'pre' || st.cat === 'stay'; sh.querySelector('#e-fixed').checked = st.fixed; } if (d.date) { const t = new Date(st.ts); sh.querySelector('#e-ts').value = d.date + 'T' + pad(t.getHours()) + ':' + pad(t.getMinutes()); st.ts = new Date(sh.querySelector('#e-ts').value).getTime(); } });
     sh.querySelector('#e-ts').addEventListener('change', e => { const t = new Date(e.target.value).getTime(); if (isFinite(t)) { st.ts = t; const nd = dayForDate(isoDate(new Date(t))); if (st.day !== 'pre' || nd !== 'pre') { st.day = nd; sh.querySelector('#e-day').value = nd; } } });
-    const thumb = sh.querySelector('#e-thumb');
-    if (st.photo) store.get('photos', st.photo).then(b => { if (b) { thumb.src = URL.createObjectURL(b); thumb.hidden = false; } }).catch(() => {});
-    sh.querySelector('#e-photo').addEventListener('change', async e => {
-      const f = e.target.files && e.target.files[0]; if (!f) return;
-      try { st.newPhoto = await compress(f); thumb.src = URL.createObjectURL(st.newPhoto); thumb.hidden = false; } catch (err) { toast('Could not read that photo'); }
-    });
-    const rm = sh.querySelector('#e-rmphoto'); if (rm) rm.addEventListener('click', () => { st.photo = null; st.newPhoto = null; thumb.hidden = true; rm.remove(); });
+    const thumb = sh.querySelector('#e-thumb'), camThumb = sh.querySelector('#e-camthumb'), camBtn = sh.querySelector('#e-cambtn');
+    const showPhoto = b => {
+      if (!b) { thumb.hidden = true; camThumb.hidden = true; camBtn.classList.remove('has'); camBtn.setAttribute('aria-label', 'Add receipt photo'); return; }
+      const u = URL.createObjectURL(b); thumb.src = u; camThumb.src = u; thumb.hidden = false; camThumb.hidden = false;
+      camBtn.classList.add('has'); camBtn.setAttribute('aria-label', 'Replace receipt photo');
+    };
+    if (st.photo) store.get('photos', st.photo).then(b => { if (b) showPhoto(b); }).catch(() => {});
+    const onPick = async e => {
+      const f = e.target.files && e.target.files[0]; e.target.value = ''; if (!f) return;
+      try { st.newPhoto = await compress(f); showPhoto(st.newPhoto); toast('Receipt attached'); } catch (err) { toast('Could not read that photo'); }
+    };
+    sh.querySelector('#e-photo').addEventListener('change', onPick);
+    sh.querySelector('#e-cam').addEventListener('change', onPick);
+    const rm = sh.querySelector('#e-rmphoto'); if (rm) rm.addEventListener('click', () => { st.photo = null; st.newPhoto = null; showPhoto(null); rm.remove(); });
     const doSave = async () => {
       const a = num(amtEl.value);
       if (!(a > 0)) { amtEl.focus(); toast('Enter an amount'); return; }
