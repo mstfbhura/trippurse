@@ -1,5 +1,5 @@
 /* TripPurse service worker: serves the app from cache so it opens offline. */
-const VERSION = 'trippurse-v3';
+const VERSION = 'trippurse-v4';
 const ASSETS = ['./', './index.html', './app.css', './app.js', './manifest.webmanifest',
   './vendor/jspdf.umd.min.js', './icons/icon-180.png', './icons/icon-192.png', './icons/icon-512.png'];
 

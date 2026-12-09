@@ -12,8 +12,9 @@ const CATS = [
   {k:'other', n:'Other', c:'#6a4ce2'},
   {k:'unrec', n:'Unrecorded', c:'#ec4647', auto:true},
 ];
-const CURS = ['KWD','INR','JPY'];
-const SYM = {KWD:'KD ', INR:'₹', JPY:'¥'};
+const CURS = ['KWD','INR','JPY','USD'];
+const CASH = ['JPY','USD']; // currencies with a tracked cash wallet
+const SYM = {KWD:'KD ', INR:'₹', JPY:'¥', USD:'$'};
 const PAYK = {cash:'Cash', suica:'Suica', card:'Card', upi:'UPI'};
 
 // ---------- small helpers ----------
@@ -35,7 +36,7 @@ const round = (a, cur) => { const p = cur === 'KWD' ? 1000 : 100; return Math.ro
 function fmt(a, cur, plain) {
   if (a == null || !isFinite(a)) return '—';
   const v = Math.abs(a);
-  const d = cur === 'KWD' ? 3 : (cur === 'INR' && Math.abs(v - Math.round(v)) > 0.004 ? 2 : 0);
+  const d = cur === 'KWD' ? 3 : ((cur === 'INR' || cur === 'USD') && Math.abs(v - Math.round(v)) > 0.004 ? 2 : 0);
   const s = v.toLocaleString('en-US', {minimumFractionDigits:d, maximumFractionDigits:d});
   const sign = a < -0.0004 ? (plain ? '-' : '−') : '';
   if (plain) return sign + cur + ' ' + s;
@@ -70,9 +71,9 @@ const store = (() => {
 function defaults() {
   return {
     v:1, setup:false, trip:'Tokyo', start:'2026-12-24', nDays:8, budget:300,
-    rates:{INR:'', JPY:''},
+    rates:{INR:'', JPY:'', USD:''},
     caps:{food:80, transport:30, shopping:50, stay:60, fun:40, fees:5, other:15},
-    open:{cash:{JPY:0, INR:0}, suica:0}, suicaMode:'wallet',
+    open:{cash:{JPY:0, USD:0}, suica:0}, suicaMode:'wallet',
     cards:[], days:[], tx:[], excludeFixed:true,
     presets:[
       {id:uid(), label:'Konbini run', amt:800, cur:'JPY', cat:'food', pay:'cash'},
@@ -98,8 +99,16 @@ async function load() {
   try { st = await store.get('kv', 'state'); } catch (e) { lsMode = true; }
   if (!st) { try { const r = localStorage.getItem('trippurse.state'); if (r) st = JSON.parse(r); } catch (e) {} }
   if (st && typeof st === 'object') S = Object.assign(defaults(), st);
+  migrate();
   buildDays();
   try { navigator.storage && navigator.storage.persist && navigator.storage.persist(); } catch (e) {}
+}
+
+function migrate() {
+  // v2: USD cash wallet replaces the INR cash wallet
+  S.rates = Object.assign({INR:'', JPY:'', USD:''}, S.rates);
+  const oc = (S.open && S.open.cash) || {};
+  S.open = {cash:{JPY:oc.JPY || 0, USD:oc.USD || 0}, suica:(S.open && S.open.suica) || 0};
 }
 
 // ---------- days ----------
@@ -132,8 +141,8 @@ const toK = (a, c) => { const r = rate(c); return r > 0 ? a / r : 0; };
 const conv = (a, from, to) => toK(a, from) * (to === 'KWD' ? 1 : rate(to));
 const cardOf = src => src && src.startsWith('card:') ? S.cards.find(c => c.id === src.slice(5)) : null;
 const srcOf = x => x.t === 'exp' ? x.pay : x.from;
-const payKind = p => !p ? 'other' : p.startsWith('card:') ? 'card' : p;
-const payName = p => { const c = cardOf(p); return c ? c.name : p === 'other' ? 'Exchange / other' : (PAYK[p] || p); };
+const payKind = p => !p ? 'other' : p.startsWith('card:') ? 'card' : p.startsWith('cash') ? 'cash' : p;
+const payName = p => { const c = cardOf(p); return c ? c.name : p === 'cashUSD' ? 'USD cash' : p === 'other' ? 'Exchange / other' : (PAYK[p] || p); };
 function needsSettle(x) {
   const c = cardOf(srcOf(x));
   return !!c && !c.preloaded && c.settle !== x.cur;
@@ -154,12 +163,16 @@ function lines() {
     if (x.t === 'exp') L.push({x, day:x.day, cat:x.cat, k:toK(x.amt, x.cur), pay:payKind(src), fixed:!!x.fixed});
     const f = feeK(x);
     if (f) L.push({x, day:x.day, cat:'fees', k:f, pay:payKind(src), fixed:false, fee:'fx'});
+    if (x.t === 'xfer' && x.from === 'cashUSD' && num(x.fromAmt) > 0 && rate('USD') > 0 && rate(x.cur) > 0) {
+      const k = toK(num(x.fromAmt), 'USD') - toK(x.amt, x.cur);
+      if (Math.abs(k) > 0.0005) L.push({x, day:x.day, cat:'fees', k, pay:'cash', fixed:false, fee:'fx'});
+    }
     if (x.t === 'xfer' && num(x.fee) > 0) L.push({x, day:x.day, cat:'fees', k:toK(num(x.fee), x.cur), pay:payKind(src), fixed:false, fee:'atm'});
   }
   return L;
 }
 function balances() {
-  const b = {cash:{JPY:num(S.open.cash.JPY) || 0, INR:num(S.open.cash.INR) || 0}, suica:num(S.open.suica) || 0};
+  const b = {cash:{JPY:num(S.open.cash.JPY) || 0, USD:num(S.open.cash.USD) || 0}, suica:num(S.open.suica) || 0};
   for (const x of S.tx) {
     if (x.t === 'exp') {
       if (x.pay === 'cash' && x.cur in b.cash) b.cash[x.cur] -= x.amt;
@@ -168,6 +181,7 @@ function balances() {
       if (x.to === 'cash' && x.cur in b.cash) b.cash[x.cur] += x.amt;
       if (x.to === 'suica') b.suica += x.amt;
       if (x.from === 'cash' && x.cur in b.cash) b.cash[x.cur] -= x.amt + (num(x.fee) || 0);
+      if (x.from === 'cashUSD') b.cash.USD -= num(x.fromAmt) || 0;
     }
   }
   return b;
@@ -252,10 +266,10 @@ function bindInstall() {
 function rowHTML(x, showDay) {
   const d = dayById(x.day);
   if (x.t === 'xfer') {
-    const to = x.to === 'suica' ? 'Suica top-up' : (x.cur + ' cash');
+    const to = x.to === 'suica' ? 'Suica top-up' : x.from === 'cashUSD' ? 'Exchanged to yen' : (x.cur + ' cash');
     const fee = num(x.fee) > 0 ? ` · fee ${fmt(num(x.fee), x.cur)}` : '';
     const pend = isPending(x) ? '<span class="badge">Pending</span>' : (needsSettle(x) ? '<span class="badge ok">Settled</span>' : '');
-    return `<button class="row xfer" data-tx="${esc(x.id)}"><span class="dot">⇄</span><span><span class="t">${esc(to)}${pend}</span><span class="s">from ${esc(payName(x.from))}${fee}${showDay ? ' · ' + esc(dayShort(d)) : ''} · ${timeOf(x.ts)}</span></span><span class="a">${fmt(x.amt, x.cur)}<small>transfer</small></span></button>`;
+    return `<button class="row xfer" data-tx="${esc(x.id)}"><span class="dot">⇄</span><span><span class="t">${esc(to)}${pend}</span><span class="s">from ${esc(payName(x.from))}${x.from === 'cashUSD' && num(x.fromAmt) > 0 ? ' ' + fmt(num(x.fromAmt), 'USD') : ''}${fee}${showDay ? ' · ' + esc(dayShort(d)) : ''} · ${timeOf(x.ts)}</span></span><span class="a">${fmt(x.amt, x.cur)}<small>transfer</small></span></button>`;
   }
   const c = cat(x.cat);
   const pend = isPending(x) ? '<span class="badge">Pending</span>' : (needsSettle(x) ? '<span class="badge ok">Settled</span>' : '');
@@ -292,11 +306,12 @@ function homeHTML() {
   </section>
   <section class="card"><div class="safe"><div>${safeBlock}</div></div>
     <div class="split small mute" style="margin-top:10px"><span>${pace}</span><span>Daily average ${K(st.dailyAvg)}</span></div>
+    ${num(S.open.cash.USD) > 0 && !(rate('USD') > 0) ? '<div class="nudge">Add your USD rate (1 KWD = … USD) in ⚙️ Settings so your dollars are converted.</div>' : ''}
     ${st.missing.length ? `<div class="nudge">Nothing logged yet for ${st.missing.map(d => esc(dayName(d))).join(', ')}. Tap <b>Days</b> to add what you remember.</div>` : ''}
   </section>
   <div class="strip">
     <button data-go="wallets"><span>Cash yen</span><b>${fmt(b.cash.JPY, 'JPY')}</b></button>
-    <button data-go="wallets"><span>Cash rupees</span><b>${fmt(b.cash.INR, 'INR')}</b></button>
+    <button data-go="wallets"><span>Cash dollars</span><b>${fmt(b.cash.USD, 'USD')}</b></button>
     <button data-go="wallets"><span>Suica</span><b>${fmt(b.suica, 'JPY')}</b></button>
   </div>
   ${pending.length ? `<button class="btn block" data-go="wallets" style="margin-bottom:12px">${pending.length} card payment${pending.length === 1 ? '' : 's'} waiting to settle →</button>` : ''}
@@ -319,7 +334,7 @@ document.addEventListener('click', e => {
   $('#tundo').hidden = false; $('#tundo').onclick = () => { S.tx = S.tx.filter(t => t.id !== x.id); save(); render(); $('#toast').hidden = true; $('#tundo').onclick = null; };
 });
 
-// ---------- days ----------
+// ---------- days view ----------
 function daysHTML() {
   const td = todayISO();
   return S.days.map(d => {
@@ -370,7 +385,7 @@ $('#backdrop').addEventListener('click', closeSheet);
 let lastPay = {};
 try { lastPay = JSON.parse(localStorage.getItem('trippurse.lastPay') || '{}'); } catch (e) {}
 function payOpts(cur) {
-  const o = [{id:'cash', n:'Cash'}];
+  const o = cur === 'INR' ? [] : [{id:'cash', n:'Cash'}];
   if (cur === 'JPY') o.push({id:'suica', n:'Suica'});
   if (cur === 'INR') o.push({id:'upi', n:'UPI'});
   S.cards.forEach(c => o.push({id:'card:' + c.id, n:c.name || 'Card'}));
@@ -494,23 +509,26 @@ async function compress(file) {
 }
 
 // ---------- transfers (ATM / exchange / Suica top-up) ----------
-function openTransfer(to, x) {
+function openTransfer(to, x, pre) {
+  pre = pre || {};
   const edit = !!x;
-  const st = {to:edit ? x.to : to, cur:edit ? x.cur : (to === 'suica' ? 'JPY' : (dayById(dayForDate(todayISO())).cur === 'INR' ? 'INR' : 'JPY')),
-    from:edit ? x.from : (to === 'suica' ? (S.suicaMode === 'physical' ? 'cash' : (S.cards[0] ? 'card:' + S.cards[0].id : 'cash')) : (S.cards[0] ? 'card:' + S.cards[0].id : 'other')),
+  const st = {to:edit ? x.to : to, cur:edit ? x.cur : (to === 'suica' ? 'JPY' : (pre.cur || 'JPY')),
+    from:edit ? x.from : pre.from ? pre.from : (to === 'suica' ? (S.suicaMode === 'physical' ? 'cash' : (S.cards[0] ? 'card:' + S.cards[0].id : 'cash')) : (S.cards[0] ? 'card:' + S.cards[0].id : 'other')),
     day:edit ? x.day : dayForDate(todayISO()), ts:edit ? x.ts : Date.now()};
   const fromOpts = () => {
     const o = [];
     if (st.to === 'suica') o.push({id:'cash', n:'Cash (yen)'});
     S.cards.forEach(c => o.push({id:'card:' + c.id, n:c.name}));
+    if (st.to === 'cash' && st.cur === 'JPY') o.push({id:'cashUSD', n:'USD cash'});
     if (st.to === 'cash') o.push({id:'other', n:'Exchange counter / brought'});
     return o;
   };
   openSheet(`<div class="sheet-h"><button data-close>Cancel</button><b>${st.to === 'suica' ? 'Top up Suica' : 'ATM / exchange'}</b><button id="x-save" style="color:var(--accent)">Save</button></div>
-    <p class="note">${st.to === 'suica' ? 'A top-up moves money into Suica. It is not spending; rides are counted when you check the balance.' : 'Moves money into your cash wallet. It is not spending; an ATM fee goes to Bank fees.'}</p>
-    <div class="amtrow" style="margin-top:10px"><input class="f" id="x-amt" inputmode="decimal" placeholder="0" value="${edit ? esc(x.amt) : ''}" aria-label="Amount">${st.to === 'cash' ? `<div class="seg" id="x-cur">${['JPY', 'INR'].map(c => `<button data-c="${c}" aria-pressed="${c === st.cur}">${c}</button>`).join('')}</div>` : '<div class="seg"><button aria-pressed="true">JPY</button></div>'}</div>
+    <p class="note">${st.to === 'suica' ? 'A top-up moves money into Suica. It is not spending; rides are counted when you check the balance.' : 'Moves money into your cash wallet. It is not spending; an ATM fee goes to Bank fees. Exchanging USD cash: pick “USD cash”, and any loss against your rates goes to Bank fees.'}</p>
+    <div class="amtrow" style="margin-top:10px"><input class="f" id="x-amt" inputmode="decimal" placeholder="0" value="${edit ? esc(x.amt) : ''}" aria-label="Amount">${st.to === 'cash' ? `<div class="seg" id="x-cur">${CASH.map(c => `<button data-c="${c}" aria-pressed="${c === st.cur}">${c}</button>`).join('')}</div>` : '<div class="seg"><button aria-pressed="true">JPY</button></div>'}</div>
     <span class="lbl">From</span><div class="chips" id="x-from"></div>
-    <label class="lbl" for="x-fee">ATM / exchange fee charged (optional, in <span id="x-feecur">${st.cur}</span>)</label><input class="f" id="x-fee" inputmode="decimal" placeholder="0" value="${edit && num(x.fee) > 0 ? esc(x.fee) : ''}">
+    <div id="x-usdbox"><label class="lbl" for="x-usd">USD handed over</label><input class="f" id="x-usd" inputmode="decimal" placeholder="0" value="${edit && num(x.fromAmt) > 0 ? esc(x.fromAmt) : ''}"><p class="note" id="x-usdnote"></p></div>
+    <div id="x-feebox"><label class="lbl" for="x-fee">ATM / exchange fee charged (optional, in <span id="x-feecur">${st.cur}</span>)</label><input class="f" id="x-fee" inputmode="decimal" placeholder="0" value="${edit && num(x.fee) > 0 ? esc(x.fee) : ''}"></div>
     <div id="x-settle"></div>
     <div class="two"><div><label class="lbl" for="x-day">Day</label><select class="f" id="x-day">${S.days.map(d => `<option value="${d.id}" ${d.id === st.day ? 'selected' : ''}>${d.id === 'pre' ? 'Pre-trip' : 'Day ' + d.n}</option>`).join('')}</select></div>
     <div><label class="lbl" for="x-ts">Date &amp; time</label><input class="f" type="datetime-local" id="x-ts" value="${localDT(st.ts)}"></div></div>
@@ -520,6 +538,14 @@ function openTransfer(to, x) {
       sh.querySelector('#x-from').innerHTML = o.map(p => `<button data-p="${esc(p.id)}" aria-pressed="${p.id === st.from}">${esc(p.n)}</button>`).join('');
       sh.querySelector('#x-feecur').textContent = st.cur;
       const a = num(sh.querySelector('#x-amt').value) || 0;
+      const usd = st.from === 'cashUSD';
+      sh.querySelector('#x-usdbox').hidden = !usd; sh.querySelector('#x-feebox').hidden = usd;
+      if (usd) {
+        const u = num(sh.querySelector('#x-usd').value) || 0, n = sh.querySelector('#x-usdnote');
+        if (!(rate('USD') > 0)) n.textContent = 'Add your USD rate in Settings to work out the exchange cost.';
+        else if (u > 0 && a > 0) { const k = toK(u, 'USD') - toK(a, 'JPY'); n.textContent = `Rate you got: $1 = ¥${(a / u).toFixed(2)}. ${k > 0.0005 ? 'Exchange cost ' + K(k) + ' → Bank fees.' : k < -0.0005 ? 'Better than your rate by ' + K(-k) + '.' : 'Same as your rate.'}`; }
+        else n.textContent = 'The amount at the top is the yen you received.';
+      }
       const tmp = {t:'xfer', from:st.from, cur:st.cur, amt:a};
       const box = sh.querySelector('#x-settle');
       if (needsSettle(tmp)) {
@@ -529,7 +555,8 @@ function openTransfer(to, x) {
     };
     const cs = sh.querySelector('#x-cur'); if (cs) cs.addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; st.cur = b.dataset.c; cs.querySelectorAll('button').forEach(z => z.setAttribute('aria-pressed', z === b)); draw(); });
     sh.querySelector('#x-from').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; st.from = b.dataset.p; draw(); });
-    sh.querySelector('#x-amt').addEventListener('change', draw);
+    sh.querySelector('#x-amt').addEventListener('input', draw);
+    sh.querySelector('#x-usd').addEventListener('input', draw);
     sh.querySelector('#x-day').addEventListener('change', e => { st.day = e.target.value; });
     sh.querySelector('#x-ts').addEventListener('change', e => { const t = new Date(e.target.value).getTime(); if (isFinite(t)) { st.ts = t; st.day = dayForDate(isoDate(new Date(t))); sh.querySelector('#x-day').value = st.day; } });
     const doSave = () => {
@@ -537,6 +564,9 @@ function openTransfer(to, x) {
       if (!(a > 0)) { toast('Enter an amount'); return; }
       const t = x || {id:uid(), t:'xfer'};
       const se = sh.querySelector('#x-set');
+      const u = num(sh.querySelector('#x-usd').value);
+      if (st.from === 'cashUSD' && !(u > 0)) { toast('Enter the USD you handed over'); return; }
+      if (st.from === 'cashUSD') { t.fromAmt = round(u, 'USD'); t.fromCur = 'USD'; sh.querySelector('#x-fee').value = ''; } else { delete t.fromAmt; delete t.fromCur; }
       Object.assign(t, {to:st.to, from:st.from, cur:st.cur, amt:round(a, st.cur), fee:num(sh.querySelector('#x-fee').value) > 0 ? num(sh.querySelector('#x-fee').value) : 0, day:st.day, ts:st.ts});
       t.settled = needsSettle(t) && se && num(se.value) > 0 ? num(se.value) : (needsSettle(t) ? (edit ? null : null) : null);
       if (!edit) S.tx.push(t);
@@ -615,8 +645,8 @@ function walletsHTML() {
   }).join('') : '<div class="card mute small">No cards yet. Add your cards in Settings to track pending holds and forex fees.</div>';
   const allFees = sum(L.filter(l => l.cat === 'fees'));
   return `<h2>Cash</h2>
-  ${['JPY', 'INR'].map(c => `<section class="card"><div class="split"><span class="mute">Cash · ${c === 'JPY' ? 'yen' : 'rupees'}</span><span class="mute small">${K(toK(b.cash[c], c))}</span></div><div class="big ${b.cash[c] < 0 ? 'neg' : ''}">${fmt(b.cash[c], c)}</div>
-    <div class="btns"><button class="btn" data-xfer="cash" data-cur="${c}">ATM / exchange</button><button class="btn dark" data-count="${c}">Count my cash</button></div></section>`).join('')}
+  ${CASH.map(c => `<section class="card"><div class="split"><span class="mute">Cash · ${c === 'JPY' ? 'yen' : 'US dollars'}</span><span class="mute small">${K(toK(b.cash[c], c))}</span></div><div class="big ${b.cash[c] < 0 ? 'neg' : ''}">${fmt(b.cash[c], c)}</div>
+    <div class="btns">${c === 'USD' ? '<button class="btn" data-xfer="cash" data-cur="JPY" data-from="cashUSD">Exchange to yen</button>' : '<button class="btn" data-xfer="cash" data-cur="JPY">ATM / exchange</button>'}<button class="btn dark" data-count="${c}">Count my cash</button></div></section>`).join('')}
   <h2>Suica <span class="small mute" style="font-weight:400">· ${S.suicaMode === 'physical' ? 'physical card' : 'Apple Wallet'}</span></h2>
   <section class="card"><div class="big ${b.suica < 0 ? 'neg' : ''}">${fmt(b.suica, 'JPY')}</div>
     <div class="btns"><button class="btn" data-xfer="suica">Top up</button><button class="btn dark" data-count="suica">Check balance</button></div></section>
@@ -625,7 +655,7 @@ function walletsHTML() {
   ${cardsHTML}`;
 }
 document.addEventListener('click', e => {
-  const t = e.target.closest('[data-xfer]'); if (t) { openTransfer(t.dataset.xfer); if (t.dataset.cur) { const b = $('#x-cur button[data-c="' + t.dataset.cur + '"]'); b && b.click(); } return; }
+  const t = e.target.closest('[data-xfer]'); if (t) { openTransfer(t.dataset.xfer, null, {cur:t.dataset.cur, from:t.dataset.from}); return; }
   const c = e.target.closest('[data-count]'); if (c) { c.dataset.count === 'suica' ? openCount('suica') : openCount('cash', c.dataset.count); return; }
   const s = e.target.closest('[data-settle]'); if (s) openSettle(s.dataset.settle);
 });
@@ -708,9 +738,10 @@ function settingsHTML(setup) {
   <section class="card"><h3>Exchange rates</h3><p class="note" style="margin-top:0">From your bank or forex card. Used offline for every conversion.</p>
     <div class="inline"><label for="s-inr">1 KWD =</label><div class="raterow"><input class="f" id="s-inr" data-path="rates.INR" inputmode="decimal" value="${esc(S.rates.INR)}" placeholder="e.g. 275"><b>INR</b></div></div>
     <div class="inline"><label for="s-jpy">1 KWD =</label><div class="raterow"><input class="f" id="s-jpy" data-path="rates.JPY" inputmode="decimal" value="${esc(S.rates.JPY)}" placeholder="e.g. 490"><b>JPY</b></div></div>
+    <div class="inline"><label for="s-usd">1 KWD =</label><div class="raterow"><input class="f" id="s-usd" data-path="rates.USD" inputmode="decimal" value="${esc(S.rates.USD)}" placeholder="e.g. 3.25"><b>USD</b></div></div>
   </section>
   <section class="card"><h3>Starting balances</h3><p class="note" style="margin-top:0">Cash you're carrying and what's already on Suica. Not counted as spending.</p>
-    <div class="two"><div><label class="lbl" for="s-cj">Cash JPY</label><input class="f" id="s-cj" data-path="open.cash.JPY" inputmode="decimal" value="${esc(S.open.cash.JPY)}"></div><div><label class="lbl" for="s-ci">Cash INR</label><input class="f" id="s-ci" data-path="open.cash.INR" inputmode="decimal" value="${esc(S.open.cash.INR)}"></div></div>
+    <div class="two"><div><label class="lbl" for="s-cj">Cash JPY</label><input class="f" id="s-cj" data-path="open.cash.JPY" inputmode="decimal" value="${esc(S.open.cash.JPY)}"></div><div><label class="lbl" for="s-cu">Cash USD</label><input class="f" id="s-cu" data-path="open.cash.USD" inputmode="decimal" value="${esc(S.open.cash.USD)}"></div></div>
     <label class="lbl" for="s-su">Suica balance (JPY)</label><input class="f" id="s-su" data-path="open.suica" inputmode="decimal" value="${esc(S.open.suica)}">
     <span class="lbl">Suica is</span><div class="seg" id="s-sm"><button data-m="physical" aria-pressed="${S.suicaMode === 'physical'}">Physical card</button><button data-m="wallet" aria-pressed="${S.suicaMode === 'wallet'}">In Apple Wallet</button></div>
   </section>
@@ -786,7 +817,8 @@ function bindSettings() {
   if (sb) sb.addEventListener('click', () => {
     document.activeElement && document.activeElement.blur();
     setTimeout(() => {
-      if (!(num(S.rates.INR) > 0) || !(num(S.rates.JPY) > 0)) { toast('Enter both exchange rates first'); m.querySelector('#s-inr').focus(); return; }
+      if (!(num(S.rates.INR) > 0) || !(num(S.rates.JPY) > 0)) { toast('Enter the INR and JPY rates first'); m.querySelector('#s-inr').focus(); return; }
+      if (num(S.open.cash.USD) > 0 && !(num(S.rates.USD) > 0)) { toast('Enter the USD rate for your dollars'); m.querySelector('#s-usd').focus(); return; }
       if (!(num(S.budget) > 0)) { toast('Enter your total budget'); return; }
       S.cards.forEach(c => { if (!c.name) c.name = c.kind[0].toUpperCase() + c.kind.slice(1) + ' card'; });
       S.setup = true; buildDays(); save(); view = 'home'; render(); scrollTo(0, 0);
@@ -846,7 +878,7 @@ async function makePDF() {
   const T = tripDays();
   doc.setFont('helvetica', 'bold'); doc.setFontSize(20); doc.text(clip(S.trip, 40) + ' — trip report', M, y); y += 7;
   doc.setFont('helvetica', 'normal'); doc.setFontSize(10); doc.setTextColor(102, 112, 133);
-  doc.text(`${T.length ? prettyDate(T[0].date) + ' to ' + prettyDate(T[T.length - 1].date) : ''} · rates: 1 KWD = ${S.rates.INR} INR = ${S.rates.JPY} JPY · generated ${new Date().toLocaleString('en-GB')}`, M, y); y += 8;
+  doc.text(`${T.length ? prettyDate(T[0].date) + ' to ' + prettyDate(T[T.length - 1].date) : ''} · rates: 1 KWD = ${S.rates.INR} INR = ${S.rates.JPY} JPY = ${S.rates.USD || '?'} USD · generated ${new Date().toLocaleString('en-GB')}`, M, y); y += 8;
   doc.setTextColor(22, 24, 29);
   H('Summary');
   const sumTop = y;
@@ -855,7 +887,7 @@ async function makePDF() {
   row([[st.remaining >= 0 ? 'Remaining' : 'Over budget', M], [P(Math.abs(st.remaining), 'KWD'), 80, 'right']]);
   row([['Bank & forex fees', M], [P(by.fees || 0, 'KWD'), 80, 'right']]);
   row([['Daily average (excl. fixed)', M], [P(st.dailyAvg, 'KWD'), 80, 'right']]);
-  row([['Cash left', M], [`${P(b.cash.JPY, 'JPY')} · ${P(b.cash.INR, 'INR')}`, 80, 'right']]);
+  row([['Cash left', M], [`${P(b.cash.JPY, 'JPY')} · ${P(b.cash.USD, 'USD')}`, 80, 'right']]);
   row([['Suica balance', M], [P(b.suica, 'JPY'), 80, 'right']]);
   y = Math.max(y, sumTop + 44);
   // charts
