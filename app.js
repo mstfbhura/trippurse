@@ -15,7 +15,7 @@ const CATS = [
 const CURS = ['KWD','INR','JPY','USD'];
 const CASH = ['JPY','USD']; // currencies with a tracked cash wallet
 const SYM = {KWD:'KD ', INR:'₹', JPY:'¥', USD:'$'};
-const APP_VERSION = 'v5';
+const APP_VERSION = 'v6';
 const PAYK = {cash:'Cash', suica:'Suica', card:'Card', upi:'UPI'};
 
 // ---------- small helpers ----------
@@ -317,7 +317,7 @@ function homeHTML() {
   </div>
   ${pending.length ? `<button class="btn block" data-go="wallets" style="margin-bottom:12px">${pending.length} card payment${pending.length === 1 ? '' : 's'} waiting to settle →</button>` : ''}
   ${S.presets.length ? `<h2>Quick add</h2><div class="presets">${S.presets.map(p => `<button data-preset="${esc(p.id)}"><b>${esc(p.label)}</b><small>${fmt(p.amt, p.cur)} · ${esc(payName(p.pay))}</small></button>`).join('')}</div>` : ''}
-  <h2>Recent</h2>
+  <h2>Latest expenses</h2>
   <div class="list">${recent.length ? recent.map(x => rowHTML(x, true)).join('') : '<div class="empty">Nothing yet. Tap the orange + to log your first expense.</div>'}</div>`;
 }
 document.addEventListener('click', e => {
@@ -945,7 +945,11 @@ async function makePDF() {
 }
 
 // ---------- start ----------
-load().then(() => { view = S.setup ? 'home' : 'settings'; render(); }).catch(() => { buildDays(); render(); });
+load().then(() => {
+  view = S.setup ? 'home' : 'settings'; render();
+  // one-time notice after an update
+  try { const seen = localStorage.getItem('trippurse.version'); if (seen && seen !== APP_VERSION) setTimeout(() => toast(`TripPurse updated to ${APP_VERSION}`), 400); localStorage.setItem('trippurse.version', APP_VERSION); } catch (e) {}
+}).catch(() => { buildDays(); render(); });
 // refresh "today" figures when the app comes back to the foreground
 document.addEventListener('visibilitychange', () => { if (!document.hidden && $('#sheet').hidden) render(); });
 })();
