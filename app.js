@@ -15,7 +15,7 @@ const CATS = [
 const CURS = ['KWD','INR','JPY','USD'];
 const CASH = ['JPY','USD']; // currencies with a tracked cash wallet
 const SYM = {KWD:'KD ', INR:'₹', JPY:'¥', USD:'$'};
-const APP_VERSION = 'v6';
+const APP_VERSION = 'v7';
 const PAYK = {cash:'Cash', suica:'Suica', card:'Card', upi:'UPI'};
 
 // ---------- small helpers ----------
@@ -89,6 +89,7 @@ let S = defaults();
 let saveT = null, lsMode = false;
 function save() {
   clearTimeout(saveT);
+  stampRates();
   saveT = setTimeout(async () => {
     const json = JSON.parse(JSON.stringify(S));
     if (!lsMode) { try { await store.set('kv', 'state', json); return; } catch (e) { lsMode = true; } }
@@ -110,6 +111,7 @@ function migrate() {
   S.rates = Object.assign({INR:'', JPY:'', USD:''}, S.rates);
   const oc = (S.open && S.open.cash) || {};
   S.open = {cash:{JPY:oc.JPY || 0, USD:oc.USD || 0}, suica:(S.open && S.open.suica) || 0};
+  stampRates();
 }
 
 // ---------- days ----------
@@ -140,6 +142,16 @@ function dayForDate(iso) {
 const rate = c => c === 'KWD' ? 1 : num(S.rates[c]);
 const toK = (a, c) => { const r = rate(c); return r > 0 ? a / r : 0; };
 const conv = (a, from, to) => toK(a, from) * (to === 'KWD' ? 1 : rate(to));
+// Each entry keeps the rates in force when it was logged, so changing a rate later only affects new entries.
+const xr = (x, c) => c === 'KWD' ? 1 : (x && x.rates && num(x.rates[c]) > 0 ? num(x.rates[c]) : rate(c));
+const txToK = (x, a, c) => { const r = xr(x, c); return r > 0 ? a / r : 0; };
+const txConv = (x, a, from, to) => txToK(x, a, from) * xr(x, to);
+function stampRates(list) {
+  for (const x of list || S.tx) {
+    x.rates = x.rates || {};
+    for (const c of ['INR', 'JPY', 'USD']) if (!(num(x.rates[c]) > 0) && rate(c) > 0) x.rates[c] = rate(c);
+  }
+}
 const cardOf = src => src && src.startsWith('card:') ? S.cards.find(c => c.id === src.slice(5)) : null;
 const srcOf = x => x.t === 'exp' ? x.pay : x.from;
 const payKind = p => !p ? 'other' : p.startsWith('card:') ? 'card' : p.startsWith('cash') ? 'cash' : p;
@@ -148,11 +160,11 @@ function needsSettle(x) {
   const c = cardOf(srcOf(x));
   return !!c && !c.preloaded && c.settle !== x.cur;
 }
-const atRate = x => { const c = cardOf(srcOf(x)); return c ? conv(x.amt, x.cur, c.settle) : 0; };
+const atRate = x => { const c = cardOf(srcOf(x)); return c ? txConv(x, x.amt, x.cur, c.settle) : 0; };
 function feeK(x) {
   if (!needsSettle(x) || x.settled == null || x.settled === '') return 0;
   const c = cardOf(srcOf(x));
-  return toK(num(x.settled) - atRate(x), c.settle);
+  return txToK(x, num(x.settled) - atRate(x), c.settle);
 }
 const isPending = x => needsSettle(x) && (x.settled == null || x.settled === '');
 
@@ -161,14 +173,14 @@ function lines() {
   const L = [];
   for (const x of S.tx) {
     const src = srcOf(x);
-    if (x.t === 'exp') L.push({x, day:x.day, cat:x.cat, k:toK(x.amt, x.cur), pay:payKind(src), fixed:!!x.fixed});
+    if (x.t === 'exp') L.push({x, day:x.day, cat:x.cat, k:txToK(x, x.amt, x.cur), pay:payKind(src), fixed:!!x.fixed});
     const f = feeK(x);
     if (f) L.push({x, day:x.day, cat:'fees', k:f, pay:payKind(src), fixed:false, fee:'fx'});
-    if (x.t === 'xfer' && x.from === 'cashUSD' && num(x.fromAmt) > 0 && rate('USD') > 0 && rate(x.cur) > 0) {
-      const k = toK(num(x.fromAmt), 'USD') - toK(x.amt, x.cur);
+    if (x.t === 'xfer' && x.from === 'cashUSD' && num(x.fromAmt) > 0 && xr(x, 'USD') > 0 && xr(x, x.cur) > 0) {
+      const k = txToK(x, num(x.fromAmt), 'USD') - txToK(x, x.amt, x.cur);
       if (Math.abs(k) > 0.0005) L.push({x, day:x.day, cat:'fees', k, pay:'cash', fixed:false, fee:'fx'});
     }
-    if (x.t === 'xfer' && num(x.fee) > 0) L.push({x, day:x.day, cat:'fees', k:toK(num(x.fee), x.cur), pay:payKind(src), fixed:false, fee:'atm'});
+    if (x.t === 'xfer' && num(x.fee) > 0) L.push({x, day:x.day, cat:'fees', k:txToK(x, num(x.fee), x.cur), pay:payKind(src), fixed:false, fee:'atm'});
   }
   return L;
 }
@@ -242,7 +254,7 @@ function render() {
   document.querySelectorAll('#tabs button[data-v]').forEach(b => { if (b.dataset.v === view) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
   if (!S.setup) { view = 'settings'; main.innerHTML = installHTML(true) + settingsHTML(true); bindSettings(); bindInstall(); return; }
   if (view === 'home') { main.innerHTML = homeHTML(); bindInstall(); }
-  else if (view === 'days') main.innerHTML = daysHTML();
+  else if (view === 'days') { main.innerHTML = daysHTML(); bindDays(); }
   else if (view === 'wallets') main.innerHTML = walletsHTML();
   else if (view === 'insights') main.innerHTML = insightsHTML();
   else if (view === 'settings') { main.innerHTML = settingsHTML(false); bindSettings(); }
@@ -267,7 +279,7 @@ function bindInstall() {
 function rowHTML(x, showDay) {
   const d = dayById(x.day);
   if (x.t === 'xfer') {
-    const to = x.to === 'suica' ? 'Suica top-up' : x.from === 'cashUSD' ? 'Exchanged to yen' : (x.cur + ' cash');
+    const to = x.note || (x.to === 'suica' ? 'Suica top-up' : x.from === 'cashUSD' ? 'Exchanged to yen' : (x.cur + ' cash'));
     const fee = num(x.fee) > 0 ? ` · fee ${fmt(num(x.fee), x.cur)}` : '';
     const pend = isPending(x) ? '<span class="badge">Pending</span>' : (needsSettle(x) ? '<span class="badge ok">Settled</span>' : '');
     return `<button class="row xfer" data-tx="${esc(x.id)}"><span class="dot">⇄</span><span><span class="t">${esc(to)}${pend}</span><span class="s">from ${esc(payName(x.from))}${x.from === 'cashUSD' && num(x.fromAmt) > 0 ? ' ' + fmt(num(x.fromAmt), 'USD') : ''}${fee}${showDay ? ' · ' + esc(dayShort(d)) : ''} · ${timeOf(x.ts)}</span></span><span class="a">${fmt(x.amt, x.cur)}<small>transfer</small></span></button>`;
@@ -276,7 +288,7 @@ function rowHTML(x, showDay) {
   const pend = isPending(x) ? '<span class="badge">Pending</span>' : (needsSettle(x) ? '<span class="badge ok">Settled</span>' : '');
   const fee = feeK(x);
   const sub = [payName(x.pay), showDay ? dayShort(d) : null, timeOf(x.ts), x.photo ? '📎' : null].filter(Boolean).join(' · ');
-  const k = toK(x.amt, x.cur) + fee;
+  const k = txToK(x, x.amt, x.cur) + fee;
   return `<button class="row" data-tx="${esc(x.id)}"><span class="dot" style="background:${c.c}">${esc(c.n[0])}</span><span><span class="t">${esc(x.note || c.n)}${pend}</span><span class="s">${esc(x.note ? c.n + ' · ' : '')}${esc(sub)}</span></span><span class="a">${fmt(x.amt, x.cur)}${x.cur !== 'KWD' ? `<small>${K(k)}</small>` : (fee ? `<small>+${K(fee)} fee</small>` : '')}</span></button>`;
 }
 document.addEventListener('click', e => {
@@ -308,7 +320,8 @@ function homeHTML() {
   <section class="card"><div class="safe"><div>${safeBlock}</div></div>
     <div class="split small mute" style="margin-top:10px"><span>${pace}</span><span>Daily average ${K(st.dailyAvg)}</span></div>
     ${num(S.open.cash.USD) > 0 && !(rate('USD') > 0) ? '<div class="nudge">Add your USD rate (1 KWD = … USD) in ⚙️ Settings so your dollars are converted.</div>' : ''}
-    ${st.missing.length ? `<div class="nudge">Nothing logged yet for ${st.missing.map(d => esc(dayName(d))).join(', ')}. Tap <b>Days</b> to add what you remember.</div>` : ''}
+    ${st.missing.length ? `<div class="nudge">Nothing logged yet for ${st.missing.map(d => esc(dayName(d))).join(', ')}. Add what you remember:<div class="btns">${st.missing.slice(0, 3).map(d => `<button class="btn" data-addto="${d.id}">+ Day ${d.n}</button>`).join('')}</div></div>` : ''}
+    ${S.tx.length >= 5 && (!S.lastBackup || Date.now() - S.lastBackup > 3 * 864e5) ? `<div class="nudge">${S.lastBackup ? 'Last backup ' + Math.floor((Date.now() - S.lastBackup) / 864e5) + ' days ago.' : 'No backup yet.'} Your data lives only on this phone.<div class="btns"><button class="btn dark" data-act="backup">Back up now</button></div></div>` : ''}
   </section>
   <div class="strip">
     <button data-go="wallets"><span>Cash yen</span><b>${fmt(b.cash.JPY, 'JPY')}</b></button>
@@ -322,6 +335,7 @@ function homeHTML() {
 }
 document.addEventListener('click', e => {
   const g = e.target.closest('[data-go]'); if (g) { go(g.dataset.go); return; }
+  if (e.target.closest('[data-act=backup]')) { exportJSON(); return; }
   const p = e.target.closest('[data-preset]'); if (!p) return;
   const pr = S.presets.find(x => x.id === p.dataset.preset); if (!pr) return;
   closeSheet();
@@ -336,7 +350,48 @@ document.addEventListener('click', e => {
 });
 
 // ---------- days view ----------
+let dq = '', dfilter = '';
+function filterOpts() {
+  return [['', 'Everything'], ...CATS.map(c => ['cat:' + c.k, c.n]), ['pay:cash', 'Paid with cash'], ['pay:suica', 'Paid with Suica'], ['pay:upi', 'Paid with UPI'],
+    ...S.cards.map(c => ['src:card:' + c.id, 'Paid with ' + (c.name || 'card')]), ['pending', 'Pending card payments'], ['photo', 'Has a receipt photo'], ['xfer', 'Transfers only']];
+}
+function matches(x) {
+  if (dfilter) {
+    const [k, v] = [dfilter.split(':')[0], dfilter.slice(dfilter.indexOf(':') + 1)];
+    if (k === 'cat' && !(x.t === 'exp' && x.cat === v) && !(v === 'fees' && feeK(x))) return false;
+    if (k === 'pay' && payKind(srcOf(x)) !== v) return false;
+    if (k === 'src' && srcOf(x) !== v) return false;
+    if (dfilter === 'pending' && !isPending(x)) return false;
+    if (dfilter === 'photo' && !x.photo) return false;
+    if (dfilter === 'xfer' && x.t !== 'xfer') return false;
+  }
+  if (dq) {
+    const hay = [x.note, x.t === 'exp' ? cat(x.cat).n : 'transfer', payName(srcOf(x)), dayName(dayById(x.day)), String(x.amt), x.cur].join(' ').toLowerCase();
+    if (!dq.toLowerCase().split(/\s+/).every(w => hay.includes(w))) return false;
+  }
+  return true;
+}
+function searchResultsHTML() {
+  const items = S.tx.filter(matches).sort((a, c) => c.ts - a.ts);
+  const ids = new Set(items.map(x => x.id));
+  const tot = sum(lines().filter(l => ids.has(l.x.id) && (dfilter.startsWith('cat:') ? l.cat === dfilter.slice(4) : true)));
+  return `<div class="list"><div class="dayh"><span><b>${items.length} match${items.length === 1 ? '' : 'es'}</b></span><span class="tot">${K(tot)}</span></div>
+    ${items.length ? items.map(x => rowHTML(x, true)).join('') : '<div class="empty">Nothing matches.</div>'}</div>`;
+}
+function bindDays() {
+  const q = $('#dq'), f = $('#dfilter'); if (!q) return;
+  const upd = () => { dq = q.value.trim(); dfilter = f.value; $('#dres').innerHTML = (dq || dfilter) ? searchResultsHTML() : dayListHTML(); $('#dclear').hidden = !(dq || dfilter); };
+  q.addEventListener('input', upd); f.addEventListener('change', upd);
+  $('#dclear').addEventListener('click', () => { q.value = ''; f.value = ''; upd(); });
+}
 function daysHTML() {
+  return `<div class="card" style="padding:12px">
+    <input class="f" id="dq" type="search" placeholder="Search notes, places, amounts…" value="${esc(dq)}" autocomplete="off" enterkeyhint="search">
+    <div class="two" style="margin-top:8px;grid-template-columns:minmax(0,1fr) auto"><select class="f" id="dfilter" aria-label="Filter">${filterOpts().map(([v, n]) => `<option value="${esc(v)}" ${v === dfilter ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>
+    <button class="btn" id="dclear" ${dq || dfilter ? '' : 'hidden'}>Clear</button></div></div>
+    <div id="dres">${dq || dfilter ? searchResultsHTML() : dayListHTML()}</div>`;
+}
+function dayListHTML() {
   const td = todayISO();
   return S.days.map(d => {
     const items = S.tx.filter(x => x.day === d.id).sort((a, c) => a.ts - c.ts);
@@ -431,9 +486,9 @@ function openEntry(x, dayId) {
     const drawConv = () => {
       const a = num(amtEl.value);
       let t = '';
-      if (a > 0 && st.cur !== 'KWD') t = rate(st.cur) > 0 ? `≈ ${K(toK(a, st.cur))} at your rate` : 'Set your exchange rates in Settings';
+      if (a > 0 && st.cur !== 'KWD') t = xr(edit ? x : null, st.cur) > 0 ? `≈ ${K(txToK(edit ? x : null, a, st.cur))} at ${edit && x.rates && num(x.rates[st.cur]) > 0 ? 'the rate when logged (1 KWD = ' + num(x.rates[st.cur]) + ' ' + st.cur + ')' : 'your rate'}` : 'Set your exchange rates in Settings';
       sh.querySelector('#e-conv').textContent = t;
-      const tmp = {t:'exp', pay:st.pay, cur:st.cur, amt:a || 0};
+      const tmp = {t:'exp', pay:st.pay, cur:st.cur, amt:a || 0, rates:edit ? x.rates : null};
       const box = sh.querySelector('#e-settle');
       if (st.pay && needsSettle(tmp)) {
         const c = cardOf(st.pay);
@@ -474,7 +529,7 @@ function openEntry(x, dayId) {
       const t = x || {id:uid(), t:'exp'};
       const oldPhoto = t.photo;
       Object.assign(t, {amt:round(a, st.cur), cur:st.cur, cat:st.cat, pay:st.pay, note:sh.querySelector('#e-note').value.trim(), day:st.day, ts:st.ts, fixed:st.fixed});
-      const tmp = {t:'exp', pay:t.pay, cur:t.cur, amt:t.amt};
+      const tmp = {t:'exp', pay:t.pay, cur:t.cur, amt:t.amt, rates:t.rates};
       t.settled = needsSettle(tmp) && num(st.settled) > 0 ? num(st.settled) : null;
       if (st.newPhoto) { const pid = uid(); try { await store.set('photos', pid, st.newPhoto); t.photo = pid; } catch (e) { toast('Photo could not be saved'); } }
       else t.photo = st.photo;
@@ -531,6 +586,7 @@ function openTransfer(to, x, pre) {
     <div id="x-usdbox"><label class="lbl" for="x-usd">USD handed over</label><input class="f" id="x-usd" inputmode="decimal" placeholder="0" value="${edit && num(x.fromAmt) > 0 ? esc(x.fromAmt) : ''}"><p class="note" id="x-usdnote"></p></div>
     <div id="x-feebox"><label class="lbl" for="x-fee">ATM / exchange fee charged (optional, in <span id="x-feecur">${st.cur}</span>)</label><input class="f" id="x-fee" inputmode="decimal" placeholder="0" value="${edit && num(x.fee) > 0 ? esc(x.fee) : ''}"></div>
     <div id="x-settle"></div>
+    <label class="lbl" for="x-note">Note (optional)</label><input class="f" id="x-note" value="${edit ? esc(x.note || '') : ''}" placeholder="e.g. 7-Eleven ATM, Shinjuku" maxlength="80">
     <div class="two"><div><label class="lbl" for="x-day">Day</label><select class="f" id="x-day">${S.days.map(d => `<option value="${d.id}" ${d.id === st.day ? 'selected' : ''}>${d.id === 'pre' ? 'Pre-trip' : 'Day ' + d.n}</option>`).join('')}</select></div>
     <div><label class="lbl" for="x-ts">Date &amp; time</label><input class="f" type="datetime-local" id="x-ts" value="${localDT(st.ts)}"></div></div>
     <div class="btns">${edit ? '<button class="btn danger" id="x-del">Delete</button>' : ''}<button class="btn primary" id="x-save2">${edit ? 'Save changes' : 'Save transfer'}</button></div>`, sh => {
@@ -547,7 +603,7 @@ function openTransfer(to, x, pre) {
         else if (u > 0 && a > 0) { const k = toK(u, 'USD') - toK(a, 'JPY'); n.textContent = `Rate you got: $1 = ¥${(a / u).toFixed(2)}. ${k > 0.0005 ? 'Exchange cost ' + K(k) + ' → Bank fees.' : k < -0.0005 ? 'Better than your rate by ' + K(-k) + '.' : 'Same as your rate.'}`; }
         else n.textContent = 'The amount at the top is the yen you received.';
       }
-      const tmp = {t:'xfer', from:st.from, cur:st.cur, amt:a};
+      const tmp = {t:'xfer', from:st.from, cur:st.cur, amt:a, rates:edit ? x.rates : null};
       const box = sh.querySelector('#x-settle');
       if (needsSettle(tmp)) {
         const c = cardOf(st.from);
@@ -568,6 +624,7 @@ function openTransfer(to, x, pre) {
       const u = num(sh.querySelector('#x-usd').value);
       if (st.from === 'cashUSD' && !(u > 0)) { toast('Enter the USD you handed over'); return; }
       if (st.from === 'cashUSD') { t.fromAmt = round(u, 'USD'); t.fromCur = 'USD'; sh.querySelector('#x-fee').value = ''; } else { delete t.fromAmt; delete t.fromCur; }
+      t.note = sh.querySelector('#x-note').value.trim();
       Object.assign(t, {to:st.to, from:st.from, cur:st.cur, amt:round(a, st.cur), fee:num(sh.querySelector('#x-fee').value) > 0 ? num(sh.querySelector('#x-fee').value) : 0, day:st.day, ts:st.ts});
       t.settled = needsSettle(t) && se && num(se.value) > 0 ? num(se.value) : (needsSettle(t) ? (edit ? null : null) : null);
       if (!edit) S.tx.push(t);
@@ -590,6 +647,7 @@ function openCount(kind, cur) {
     <label class="lbl" for="r-amt">${kind === 'suica' ? 'Real Suica balance' : 'Cash in wallet'} (${c})</label>
     <input class="f" id="r-amt" inputmode="decimal" placeholder="${Math.max(0, Math.round(expected))}" style="font-size:26px;font-weight:700">
     <p class="note" id="r-diff"></p>
+    <label class="lbl" for="r-note">Note (optional)</label><input class="f" id="r-note" placeholder="${kind === 'suica' ? 'e.g. trips to Asakusa' : 'e.g. street food, tips'}" maxlength="60">
     <div class="btns"><button class="btn primary" id="r-save">Save</button></div>`, sh => {
     const inp = sh.querySelector('#r-amt'), out = sh.querySelector('#r-diff');
     inp.addEventListener('input', () => {
@@ -601,7 +659,7 @@ function openCount(kind, cur) {
       const v = num(inp.value); if (!isFinite(v) || v < 0) { toast('Enter the amount'); return; }
       const d = round(expected - v, c);
       if (Math.abs(d) < 0.5) { closeSheet(); toast('Balance matches'); return; }
-      S.tx.push({id:uid(), t:'exp', ts:Date.now(), day:dayForDate(todayISO()), amt:d, cur:c, cat:kind === 'suica' ? 'transport' : 'unrec', pay:kind === 'suica' ? 'suica' : 'cash', note:kind === 'suica' ? 'Suica rides (balance check)' : `Cash count (${c})`, auto:kind, fixed:false});
+      S.tx.push({id:uid(), t:'exp', ts:Date.now(), day:dayForDate(todayISO()), amt:d, cur:c, cat:kind === 'suica' ? 'transport' : 'unrec', pay:kind === 'suica' ? 'suica' : 'cash', note:(kind === 'suica' ? 'Suica rides (balance check)' : `Cash count (${c})`) + (sh.querySelector('#r-note').value.trim() ? ' – ' + sh.querySelector('#r-note').value.trim() : ''), auto:kind, fixed:false});
       save(); closeSheet(); render(); toast('Balance updated');
     });
     setTimeout(() => inp.focus(), 60);
@@ -619,7 +677,7 @@ function openSettle(id) {
     <p class="note" id="s-fee"></p>
     <div class="btns"><button class="btn primary" id="s-save">Settle</button></div>`, sh => {
     const inp = sh.querySelector('#s-amt'), out = sh.querySelector('#s-fee');
-    const show = () => { const v = num(inp.value); out.textContent = v > 0 ? `Bank fee: ${fmt(v - r, c.settle)} = ${K(toK(v - r, c.settle))}, added once to Bank fees.` : ''; };
+    const show = () => { const v = num(inp.value); out.textContent = v > 0 ? `Bank fee: ${fmt(v - r, c.settle)} = ${K(txToK(x, v - r, c.settle))}, added once to Bank fees.` : ''; };
     inp.addEventListener('input', show); show();
     sh.querySelector('#s-save').addEventListener('click', () => { const v = num(inp.value); if (!(v > 0)) { toast('Enter the statement amount'); return; } x.settled = v; save(); closeSheet(); render(); toast('Settled'); });
     setTimeout(() => inp.focus(), 60);
@@ -736,10 +794,11 @@ function settingsHTML(setup) {
     <p class="note">${prettyDate(S.start)} → ${prettyDate(addDays(S.start, (parseInt(S.nDays) || 8) - 1))}. Day 1 defaults to INR, later days to JPY (change per day in Days).</p>
     <label class="lbl" for="s-budget">Total budget (KWD)</label><input class="f" id="s-budget" data-path="budget" inputmode="decimal" value="${esc(S.budget)}">
   </section>
-  <section class="card"><h3>Exchange rates</h3><p class="note" style="margin-top:0">From your bank or forex card. Used offline for every conversion.</p>
+  <section class="card"><h3>Exchange rates</h3><p class="note" style="margin-top:0">From your bank or forex card. Each expense keeps the rate it was logged with, so updating a rate mid-trip only changes new entries.</p>
     <div class="inline"><label for="s-inr">1 KWD =</label><div class="raterow"><input class="f" id="s-inr" data-path="rates.INR" inputmode="decimal" value="${esc(S.rates.INR)}" placeholder="e.g. 275"><b>INR</b></div></div>
     <div class="inline"><label for="s-jpy">1 KWD =</label><div class="raterow"><input class="f" id="s-jpy" data-path="rates.JPY" inputmode="decimal" value="${esc(S.rates.JPY)}" placeholder="e.g. 490"><b>JPY</b></div></div>
     <div class="inline"><label for="s-usd">1 KWD =</label><div class="raterow"><input class="f" id="s-usd" data-path="rates.USD" inputmode="decimal" value="${esc(S.rates.USD)}" placeholder="e.g. 3.25"><b>USD</b></div></div>
+    ${!setup && S.tx.length ? '<button class="btn block" id="s-reconv" style="margin-top:10px">Use these rates for all past entries too</button>' : ''}
   </section>
   <section class="card"><h3>Starting balances</h3><p class="note" style="margin-top:0">Cash you're carrying and what's already on Suica. Not counted as spending.</p>
     <div class="two"><div><label class="lbl" for="s-cj">Cash JPY</label><input class="f" id="s-cj" data-path="open.cash.JPY" inputmode="decimal" value="${esc(S.open.cash.JPY)}"></div><div><label class="lbl" for="s-cu">Cash USD</label><input class="f" id="s-cu" data-path="open.cash.USD" inputmode="decimal" value="${esc(S.open.cash.USD)}"></div></div>
@@ -761,6 +820,12 @@ function settingsHTML(setup) {
   <section class="card"><h3>Reset</h3><button class="btn danger block" id="s-reset">Erase all trip data</button></section>`}
   ${setup ? '<button class="btn primary block" id="s-start-btn" style="min-height:54px;font-size:17px">Start tracking</button>' : ''}
   ${setup ? '' : '<button class="btn block" id="s-update" style="margin-top:4px">Check for app updates</button>'}
+  ${setup ? '' : `<details class="card" style="margin-top:12px"><summary style="font-weight:600;min-height:32px">What's new in ${APP_VERSION}</summary><ul class="small" style="margin:8px 0 0;padding-left:20px">
+    <li>Each expense keeps the exchange rate it was logged with, so updating a rate mid-trip only affects new entries.</li>
+    <li>Search and filter in <b>Days</b>: by note, place, amount, category, card, pending payments or receipt photos.</li>
+    <li>Notes on ATM / exchange / Suica top-ups and on cash or Suica checks.</li>
+    <li>Home reminds you to back up when it's been more than 3 days.</li>
+    <li>Missed-day reminder has quick “+ Day” buttons.</li></ul></details>`}
   <p class="small mute" style="text-align:center;margin:14px 0 0">TripPurse ${APP_VERSION} · data stored only on this device</p></div>`;
 }
 function setPath(path, val) { const p = path.split('.'); let o = S; while (p.length > 1) o = o[p.shift()]; o[p[0]] = val; }
@@ -770,6 +835,7 @@ function bindSettings() {
   capSum();
   m.querySelectorAll('[data-path]').forEach(inp => inp.addEventListener('change', () => {
     const path = inp.dataset.path; let v = inp.value.trim();
+    if (path.startsWith('rates.')) stampRates();
     if (path === 'trip') v = v || 'My trip';
     else if (path === 'start') { if (!/^\d{4}-\d{2}-\d{2}$/.test(v)) return; }
     else if (path === 'nDays') v = Math.max(1, Math.min(31, parseInt(v) || 8));
@@ -815,6 +881,12 @@ function bindSettings() {
       S = defaults(); buildDays(); try { await store.clear('photos'); } catch (e) {} save(); view = 'settings'; render();
     });
   }
+  const rc = m.querySelector('#s-reconv');
+  if (rc) rc.addEventListener('click', () => {
+    if (!confirm('Recalculate every past entry with the current rates? Use this only to fix a wrong rate.')) return;
+    document.activeElement && document.activeElement.blur();
+    setTimeout(() => { S.tx.forEach(x => { delete x.rates; }); save(); toast('Past entries now use the current rates'); }, 50);
+  });
   const up = m.querySelector('#s-update');
   if (up) up.addEventListener('click', async () => {
     toast('Checking for updates…');
@@ -850,7 +922,8 @@ async function exportJSON() {
   const photos = {};
   try { for (const k of await store.keys('photos')) { const b = await store.get('photos', k); if (b) photos[k] = await blobToDataURL(b); } } catch (e) {}
   const data = JSON.stringify({app:'TripPurse', version:1, exported:new Date().toISOString(), state:S, photos});
-  await shareFile(new Blob([data], {type:'application/json'}), `${fileBase()}-backup-${todayISO()}.json`, 'application/json');
+  const ok = await shareFile(new Blob([data], {type:'application/json'}), `${fileBase()}-backup-${todayISO()}.json`, 'application/json');
+  if (ok) { S.lastBackup = Date.now(); save(); if (view === 'home') render(); }
 }
 async function restoreJSON(file) {
   let d;
@@ -935,7 +1008,7 @@ async function makePDF() {
     items.forEach(x => {
       if (x.t === 'xfer') { doc.setTextColor(102, 112, 133); row([[timeOf(x.ts), M + 2], [clip(`Transfer to ${x.to === 'suica' ? 'Suica' : x.cur + ' cash'} from ${payName(x.from)}${num(x.fee) > 0 ? ', fee ' + P(num(x.fee), x.cur) : ''}`, 70), 30], [P(x.amt, x.cur), 160, 'right'], ['not spending', W - M, 'right']]); doc.setTextColor(22, 24, 29); return; }
       const f = feeK(x);
-      row([[timeOf(x.ts), M + 2], [clip((x.note || cat(x.cat).n), 34), 30], [cat(x.cat).n, 92], [clip(payName(x.pay) + (isPending(x) ? ' (pending)' : ''), 22), 118], [P(x.amt, x.cur), 160, 'right'], [P(toK(x.amt, x.cur) + f, 'KWD'), W - M, 'right']]);
+      row([[timeOf(x.ts), M + 2], [clip((x.note || cat(x.cat).n), 34), 30], [cat(x.cat).n, 92], [clip(payName(x.pay) + (isPending(x) ? ' (pending)' : ''), 22), 118], [P(x.amt, x.cur), 160, 'right'], [P(txToK(x, x.amt, x.cur) + f, 'KWD'), W - M, 'right']]);
     });
     y += 1.5;
   });
@@ -948,7 +1021,7 @@ async function makePDF() {
 load().then(() => {
   view = S.setup ? 'home' : 'settings'; render();
   // one-time notice after an update
-  try { const seen = localStorage.getItem('trippurse.version'); if (seen && seen !== APP_VERSION) setTimeout(() => toast(`TripPurse updated to ${APP_VERSION}`), 400); localStorage.setItem('trippurse.version', APP_VERSION); } catch (e) {}
+  try { const seen = localStorage.getItem('trippurse.version'); if (seen && seen !== APP_VERSION) setTimeout(() => toast(`Updated to ${APP_VERSION}: see what's new in Settings`), 400); localStorage.setItem('trippurse.version', APP_VERSION); } catch (e) {}
 }).catch(() => { buildDays(); render(); });
 // refresh "today" figures when the app comes back to the foreground
 document.addEventListener('visibilitychange', () => { if (!document.hidden && $('#sheet').hidden) render(); });

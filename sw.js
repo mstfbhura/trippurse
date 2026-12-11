@@ -1,7 +1,7 @@
 /* TripPurse service worker.
    Online: always loads the newest app files (so updates show up straight away).
    Offline or very slow network: falls back to the saved copy, so the app still opens. */
-const VERSION = 'trippurse-v6';
+const VERSION = 'trippurse-v7';
 const ASSETS = ['./', './index.html', './app.css', './app.js', './manifest.webmanifest',
   './vendor/jspdf.umd.min.js', './icons/icon-180.png', './icons/icon-192.png', './icons/icon-512.png'];
 const TIMEOUT_MS = 3000;
