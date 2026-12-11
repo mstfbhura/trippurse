@@ -15,7 +15,7 @@ const CATS = [
 const CURS = ['KWD','INR','JPY','USD'];
 const CASH = ['JPY','USD']; // currencies with a tracked cash wallet
 const SYM = {KWD:'KD ', INR:'₹', JPY:'¥', USD:'$'};
-const APP_VERSION = 'v7';
+const APP_VERSION = 'v8';
 const PAYK = {cash:'Cash', suica:'Suica', card:'Card', upi:'UPI'};
 
 // ---------- small helpers ----------
@@ -820,12 +820,13 @@ function settingsHTML(setup) {
   <section class="card"><h3>Reset</h3><button class="btn danger block" id="s-reset">Erase all trip data</button></section>`}
   ${setup ? '<button class="btn primary block" id="s-start-btn" style="min-height:54px;font-size:17px">Start tracking</button>' : ''}
   ${setup ? '' : '<button class="btn block" id="s-update" style="margin-top:4px">Check for app updates</button>'}
-  ${setup ? '' : `<details class="card" style="margin-top:12px"><summary style="font-weight:600;min-height:32px">What's new in ${APP_VERSION}</summary><ul class="small" style="margin:8px 0 0;padding-left:20px">
+  ${setup ? '' : `<details class="card" style="margin-top:12px"><summary style="font-weight:600;min-height:32px">What's new</summary><ul class="small" style="margin:8px 0 0;padding-left:20px">
     <li>Each expense keeps the exchange rate it was logged with, so updating a rate mid-trip only affects new entries.</li>
     <li>Search and filter in <b>Days</b>: by note, place, amount, category, card, pending payments or receipt photos.</li>
     <li>Notes on ATM / exchange / Suica top-ups and on cash or Suica checks.</li>
     <li>Home reminds you to back up when it's been more than 3 days.</li>
-    <li>Missed-day reminder has quick “+ Day” buttons.</li></ul></details>`}
+    <li>Missed-day reminder has quick “+ Day” buttons.</li>
+    <li>PDF report: planned-vs-actual chart, receipt photos at the end, tidier entry names, empty days left out.</li></ul></details>`}
   <p class="small mute" style="text-align:center;margin:14px 0 0">TripPurse ${APP_VERSION} · data stored only on this device</p></div>`;
 }
 function setPath(path, val) { const p = path.split('.'); let o = S; while (p.length > 1) o = o[p.shift()]; o[p[0]] = val; }
@@ -984,6 +985,25 @@ async function makePDF() {
   CATS.forEach(c => { const v = by[c.k] || 0, cap = num(S.caps[c.k]) || 0; if (!v && !cap) return;
     doc.setFillColor(c.c); need(6); doc.rect(M, y - 3, 3, 3, 'F');
     row([[c.n + (cap && v > cap ? '  (over cap)' : ''), M + 5], [P(v, 'KWD'), 100, 'right'], [cap ? P(cap, 'KWD') : '-', 130, 'right'], [st.spent ? Math.round(v / st.spent * 100) + '%' : '', 150, 'right']]); });
+  H('Planned vs actual');
+  {
+    const rowsPva = CATS.filter(c => c.k !== 'unrec' && ((num(S.caps[c.k]) || 0) > 0 || (by[c.k] || 0) > 0));
+    if (!rowsPva.length) row([['No caps set.', M]]);
+    const X0 = M + 34, BW = 100;
+    rowsPva.forEach(c => {
+      const cap = num(S.caps[c.k]) || 0, act = by[c.k] || 0, m = Math.max(cap, act, 0.001), over = cap > 0 && act > cap;
+      need(9);
+      doc.setFont('helvetica', 'normal'); doc.setFontSize(9.5); doc.setTextColor(22, 24, 29); doc.text(c.n, M, y + 1.2);
+      doc.setFillColor(238, 240, 244); doc.roundedRect(X0, y - 1.6, BW, 3.6, 1.2, 1.2, 'F');
+      if (act > 0) { doc.setFillColor(c.c); doc.roundedRect(X0, y - 1.6, Math.max(1.2, act / m * BW), 3.6, 1.2, 1.2, 'F'); }
+      if (cap > 0) { doc.setDrawColor(22, 24, 29); doc.setLineWidth(0.6); const cx = X0 + cap / m * BW; doc.line(cx, y - 2.8, cx, y + 3.2); doc.setLineWidth(0.2); }
+      doc.text(`${P(act, 'KWD')} / ${cap ? P(cap, 'KWD') : 'no cap'}`, W - M, y + 1.2, {align:'right'});
+      y += 5.4;
+      if (over) { doc.setFontSize(8.5); doc.setTextColor(198, 47, 48); doc.text(`Over by ${P(act - cap, 'KWD')}`, X0, y + 0.4); doc.setTextColor(22, 24, 29); y += 4.2; }
+      y += 1.2;
+    });
+    doc.setFontSize(8.5); doc.setTextColor(102, 112, 133); need(5); doc.text('Bar = spent, black tick = your cap.', M, y + 1); doc.setTextColor(22, 24, 29); y += 5;
+  }
   H('Daily spend (KWD)');
   try { const daily = S.days.map(d => ({label:dayShort(d), v:sum(L.filter(l => l.day === d.id))})); need(60); const img = await svgToPNG(barsSVG(daily, 340, 160), 340, 160); doc.addImage(img, 'PNG', M, y, 120, 56.5); y += 60; } catch (e) {}
   S.days.forEach(d => row([[dayName(d), M], [d.date ? prettyDate(d.date) : 'before departure', 90], [P(sum(L.filter(l => l.day === d.id)), 'KWD'), 150, 'right']]));
@@ -1001,17 +1021,57 @@ async function makePDF() {
   });
   row([['Total bank & forex fees', M], [P(by.fees || 0, 'KWD'), 150, 'right']], {bold:true});
   H('Itemised log');
-  S.days.forEach(d => {
+  const wrapRow = (desc, cols, color) => {
+    doc.setFont('helvetica', 'normal'); doc.setFontSize(9.5);
+    const ls = doc.splitTextToSize(String(desc), 58);
+    need(5.2 * ls.length);
+    if (color) doc.setTextColor(...color);
+    ls.forEach((t, i) => doc.text(t, 30, y + i * 4.4));
+    cols.forEach(([t, x, al]) => doc.text(String(t), x, y, al ? {align:al} : undefined));
+    doc.setTextColor(22, 24, 29);
+    y += 5.2 + (ls.length - 1) * 4.4;
+  };
+  const used = S.days.filter(d => S.tx.some(x => x.day === d.id));
+  if (!used.length) row([['No entries yet.', M]]);
+  else { doc.setFont('helvetica', 'normal'); doc.setFontSize(8.5); doc.setTextColor(102, 112, 133); doc.text(`Days with no entries are left out.${S.tx.some(isPending) ? '  * = card payment still pending.' : ''}`, M, y); doc.setTextColor(22, 24, 29); y += 5; }
+  used.forEach(d => {
     const items = S.tx.filter(x => x.day === d.id).sort((a, c) => a.ts - c.ts);
     need(12); row([[dayName(d) + (d.date ? ' · ' + prettyDate(d.date) : ''), M], [P(sum(L.filter(l => l.day === d.id)), 'KWD'), W - M, 'right']], {bold:true, size:10.5, h:6});
-    if (!items.length) { doc.setTextColor(102, 112, 133); row([['No entries', M + 4]]); doc.setTextColor(22, 24, 29); return; }
     items.forEach(x => {
-      if (x.t === 'xfer') { doc.setTextColor(102, 112, 133); row([[timeOf(x.ts), M + 2], [clip(`Transfer to ${x.to === 'suica' ? 'Suica' : x.cur + ' cash'} from ${payName(x.from)}${num(x.fee) > 0 ? ', fee ' + P(num(x.fee), x.cur) : ''}`, 70), 30], [P(x.amt, x.cur), 160, 'right'], ['not spending', W - M, 'right']]); doc.setTextColor(22, 24, 29); return; }
+      if (x.t === 'xfer') {
+        const what = `${x.from === 'cashUSD' ? 'Exchanged ' + P(num(x.fromAmt), 'USD') + ' to yen' : 'Transfer to ' + (x.to === 'suica' ? 'Suica' : x.cur + ' cash') + ' from ' + payName(x.from)}${num(x.fee) > 0 ? ', fee ' + P(num(x.fee), x.cur) : ''}${x.note ? ' – ' + x.note : ''}`;
+        wrapRow(what, [[timeOf(x.ts), M + 2], [P(x.amt, x.cur), 160, 'right'], ['not spending', W - M, 'right']], [102, 112, 133]);
+        return;
+      }
       const f = feeK(x);
-      row([[timeOf(x.ts), M + 2], [clip((x.note || cat(x.cat).n), 34), 30], [cat(x.cat).n, 92], [clip(payName(x.pay) + (isPending(x) ? ' (pending)' : ''), 22), 118], [P(x.amt, x.cur), 160, 'right'], [P(txToK(x, x.amt, x.cur) + f, 'KWD'), W - M, 'right']]);
+      wrapRow(x.note || cat(x.cat).n + (x.photo ? ' (receipt)' : ''), [[timeOf(x.ts), M + 2], [x.note ? cat(x.cat).n : '', 92], [clip(payName(x.pay), 14) + (isPending(x) ? ' *' : ''), 118], [P(x.amt, x.cur), 160, 'right'], [P(txToK(x, x.amt, x.cur) + f, 'KWD'), W - M, 'right']]);
     });
     y += 1.5;
   });
+  // receipt photos appendix
+  const withPhoto = S.tx.filter(x => x.photo).sort((a, c) => a.ts - c.ts);
+  if (withPhoto.length) {
+    toast(`Adding ${withPhoto.length} receipt photo${withPhoto.length === 1 ? '' : 's'}…`);
+    doc.addPage(); y = 16;
+    doc.setFont('helvetica', 'bold'); doc.setFontSize(13); doc.setTextColor(31, 42, 68); doc.text('Receipt photos', M, y); y += 2; doc.setDrawColor(228, 231, 236); doc.line(M, y, W - M, y); y += 6; doc.setTextColor(22, 24, 29);
+    const CW = 88, CH = 122, GAP = 6;
+    let col = 0;
+    for (const x of withPhoto) {
+      let blob = null; try { blob = await store.get('photos', x.photo); } catch (e) {}
+      if (!blob) continue;
+      let url, iw, ih;
+      try { url = await blobToDataURL(blob); const im = new Image(); im.src = url; await im.decode(); iw = im.naturalWidth; ih = im.naturalHeight; } catch (e) { continue; }
+      if (col === 0 && y + CH > 284) { doc.addPage(); y = 16; }
+      const x0 = M + col * (CW + GAP);
+      const cap = `${dayName(dayById(x.day))} · ${timeOf(x.ts)}`;
+      const cap2 = `${clip(x.note || cat(x.cat).n, 34)} · ${P(x.amt, x.cur)}`;
+      doc.setFont('helvetica', 'bold'); doc.setFontSize(9); doc.text(clip(cap, 48), x0, y + 3);
+      doc.setFont('helvetica', 'normal'); doc.text(cap2, x0, y + 7.5);
+      const maxH = CH - 14, sc = Math.min(CW / iw, maxH / ih), w = iw * sc, h = ih * sc;
+      try { doc.addImage(url, url.startsWith('data:image/png') ? 'PNG' : 'JPEG', x0, y + 10, w, h, undefined, 'FAST'); } catch (e) {}
+      col++; if (col === 2) { col = 0; y += CH + GAP; }
+    }
+  }
   const pages = doc.getNumberOfPages();
   for (let i = 1; i <= pages; i++) { doc.setPage(i); doc.setFontSize(8); doc.setTextColor(150); doc.text(`TripPurse · page ${i} of ${pages}`, W / 2, 292, {align:'center'}); }
   await shareFile(doc.output('blob'), `${fileBase()}-report.pdf`, 'application/pdf');
